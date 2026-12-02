@@ -148,55 +148,69 @@ def md_to_string_rows(md_file_lines=[],
     return converted_lines
 
 
-def row_lines_to_df(list_of_rows, eom_date="",
-                    drop_keys=[], rename_keys={}, date_kv=("Date", ""),
+def row_lines_to_df(list_of_rows, keep_cols=[],
+                    rename_cols={}, date_col=("Date", ""),
                     convert_to_float=[]):
-    """ Converts a list of strings that are 
+    """ Converts a list of strings to a dataframe
 
 
     Args:
         list_of_rows: list of list(str) where each inner list holds values from a
-        row in a table
+            row in a dataframe. First list contains the headers of the dataframe
+        keep_cols: list(str) columns from the list_of_rows to keep in the returned
+            dataframe
+        rename_cols: dict where keys are the original column names and values are
+            the new values
+        date_col: 2-tuple(str) date_col[0] = name of the date column in the
+            returned dataframe
+        convert_to_float: list(str) columns to convert to float type in the
+            returned dataframe
 
     """
-    # get 
-    
-    
+    # 
     dict_of_lists = {}
     # assume first row are column headers, each corrisponding list will contain values for that column
     col_headers = list_of_rows[0]
+    
     # print(f"column headers: {col_headers}")
     header_value_count = len(col_headers)
     dict_of_lists = {h: [] for h in col_headers}  # col names are the keys
-    if len(date_kv) == 2:  # date column and the fill value
-        data_row_count = len(list_of_rows) - 1
-        dict_of_lists[date_kv[0]] = [date_kv[1] for i in range(data_row_count)]
-        
-    # check that header column count = row items
+    
+    # check data consistency: header column count = row items count while building
+    # the dict which will become the returned dataframe
     for row in list_of_rows[1:]:  # first row are headers, start filling data
         row_value_count = len(row)
         if row_value_count != header_value_count:
             raise ValueError(f"header value count = {header_value_count} | row value count = {row_value_count}")
             sys.exit(1)
-            
-        for col, _ in enumerate(col_headers):
-            # use index to ensure data alignment
-            dict_of_lists[col_headers[col]].append(row[col])
+        else:
+            for col, _ in enumerate(col_headers):
+                # use index to ensure data alignment
+                col_header = col_headers[col]
+                dict_of_lists[col_header].append(row[col])
     
-    
-    # drop specified columns
-    if len(drop_keys) > 0:
-        for drop_key in drop_keys:
-            dict_of_lists.pop(drop_key)
-    # rename specified columns
-    if len(rename_keys) > 0:
-        for old_value, new_value in rename_keys.items():
-            dict_of_lists[new_value] = dict_of_lists.pop(old_value)
     #
     if len(convert_to_float) > 0:
         pass  # TODO
     
+    
+    # for k, v in dict_of_lists.items():
+    #     print(f"column: {k} has {len(v)} values")
+    
     df = pd.DataFrame(dict_of_lists)
+    if len(date_col) == 2:  # date column and the fill value
+        df[date_col[0]] = date_col[1]
+    
+    drop_cols = list(set(col_headers).difference(set(keep_cols)))
+    # print(drop_cols)
+    
+    if len(drop_cols) > 0:
+        df.drop(columns = drop_cols, inplace=True)
+    
+    # rename specified columns
+    if len(rename_cols) > 0:
+        # print(f"rename columns dict: {rename_cols}")
+        df = df.rename(columns = rename_cols)
     
     return df
 
