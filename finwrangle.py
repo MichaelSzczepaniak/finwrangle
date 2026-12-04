@@ -7,6 +7,8 @@ from docling.document_converter import DocumentConverter
 vanguard_statement_config = {
     'top_rows_to_skip': 3,
     'last_rows_to_skip': 6,
+    'first_roth_statement': '2020-10-31',
+    'first_trad_statement': '2023-08-31',
     'date_cols': ["Settlement date", "Trade date"],
     'drop_cols': ['Account type', 'Trade date', 'Notes'],
     'rename_cols': {
@@ -19,7 +21,7 @@ vanguard_statement_config = {
 # encapusulate Vanguard transaction report particulars
 vanguard_transactions_config = {
     'keep_cols_fixed': ['Symbol', 'Name', 'Quantity'],
-    'keep_cols_prefix': ['Price on', 'Balance on']  # drop Balance on <prior month>
+    'keep_cols_prefix': ['Price on', 'Balance on'] # drop Balance on <prior month>
 }
 
 # encapusulate Schwab statement particulars ----> TODO
@@ -33,6 +35,12 @@ schwab_statement_config = {
                       'k2': 'v2',
                       'k3': 'v3'
                    }
+}
+
+# encapusulate Schwab transaction report particulars ----> TODO
+schwab_transactions_config = {
+    'keep_cols_fixed': ['Symbol', 'Name', 'Quantity'],
+    'keep_cols_prefix': ['Price on', 'Balance on'] # drop Balance on <prior month>
 }
 
 def read_txns(statement_path, statement_sheet,
@@ -148,6 +156,17 @@ def md_to_string_rows(md_file_lines=[],
     return converted_lines
 
 
+def get_on_date(file_name):
+    """
+    
+    """
+    date_iso_string = file_name[:10]  # iso format: yyyy-mm-dd
+    date_dt = dt.datetime.strptime(date_iso_string, "%Y-%m-%d")
+    date_mdy_string = date_dt.strftime("%m/%d/%Y")
+    
+    return date_iso_string, date_mdy_string
+
+
 def row_lines_to_df(list_of_rows, keep_cols=[],
                     rename_cols={}, date_col=("Date", ""),
                     convert_to_float=[]):
@@ -216,9 +235,9 @@ def row_lines_to_df(list_of_rows, keep_cols=[],
 
 
 
-def convert_currency_to_float(df, col_to_convert, keep_nan=True):
-    """ Converts a Pandas dataframe currency column with a str/object (string)
-    dtype into float
+def convert_to_float(df, col_to_convert, keep_nan=True):
+    """ Converts a Pandas dataframe column that is a currency or other floating 
+    point value represented as a str/object (string) dtype into a float
 
     Args:
         df: pandas dataframe
@@ -232,8 +251,9 @@ def convert_currency_to_float(df, col_to_convert, keep_nan=True):
     # convert missing currency value to "0"
     if df[col_to_convert].isna().any():
         df.loc[df[col_to_convert].isna(), col_to_convert] = "0"
-    
+    # remove currency symbols that my be present
     df[col_to_convert] = df[col_to_convert].str.replace('$', "")
+    # remove commas that may be present
     df[col_to_convert] = df[col_to_convert].str.replace(',', "")
     df[col_to_convert] = df[col_to_convert].astype(float)
 
