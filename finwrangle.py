@@ -1,5 +1,6 @@
 import numpy as np
 import pandas as pd
+import os
 import datetime as dt
 from docling.document_converter import DocumentConverter
 
@@ -160,16 +161,46 @@ def get_on_date(file_name):
     """
     
     """
+    # print(f"get_on_date: file_name = {file_name}")
     date_iso_string = file_name[:10]  # iso format: yyyy-mm-dd
+    # print(f"get_on_date: date_iso_string = {date_iso_string}")
     date_dt = dt.datetime.strptime(date_iso_string, "%Y-%m-%d")
     date_mdy_string = date_dt.strftime("%m/%d/%Y")
     
     return date_iso_string, date_mdy_string
 
 
+def convert_to_float(df, col_to_convert, keep_nan=True):
+    """ Converts a Pandas dataframe column that is a currency or other floating 
+    point value represented as a str/object (string) dtype into a float
+
+    Args:
+        df: pandas dataframe
+        col_to_convert: object or str - name of the column to convert to float
+                        keep_non: bool - True (default) keeps missing values as
+                        NaNs. False converts missing values to 0
+
+    Return:
+    dataframe df with an updated col_to_convert column
+    """
+    # convert missing currency value to "0"
+    if df[col_to_convert].isna().any():
+        df.loc[df[col_to_convert].isna(), col_to_convert] = "0"
+    # remove currency symbols that my be present
+    df[col_to_convert] = df[col_to_convert].str.replace('$', "")
+    # remove commas that may be present
+    df[col_to_convert] = df[col_to_convert].str.replace(',', "")
+    df[col_to_convert] = df[col_to_convert].astype(float)
+
+    if keep_nan:
+        df.loc[df[col_to_convert] == 0, col_to_convert] = np.nan
+
+    return df
+
+
 def row_lines_to_df(list_of_rows, keep_cols=[],
                     rename_cols={}, date_col=("Date", ""),
-                    convert_to_float=[]):
+                    float_cols=[]):
     """ Converts a list of strings to a dataframe
 
 
@@ -208,11 +239,6 @@ def row_lines_to_df(list_of_rows, keep_cols=[],
                 col_header = col_headers[col]
                 dict_of_lists[col_header].append(row[col])
     
-    #
-    if len(convert_to_float) > 0:
-        pass  # TODO
-    
-    
     # for k, v in dict_of_lists.items():
     #     print(f"column: {k} has {len(v)} values")
     
@@ -224,6 +250,9 @@ def row_lines_to_df(list_of_rows, keep_cols=[],
     # print(drop_cols)
     
     if len(drop_cols) > 0:
+        # print(f"column headers: {col_headers}")
+        # print(f"columns to keep: {keep_cols}")
+        # print(f"columns to drop: {drop_cols}")
         df.drop(columns = drop_cols, inplace=True)
     
     # rename specified columns
@@ -231,37 +260,111 @@ def row_lines_to_df(list_of_rows, keep_cols=[],
         # print(f"rename columns dict: {rename_cols}")
         df = df.rename(columns = rename_cols)
     
+    # convert stringified numeric columns to float
+    if len(float_cols) > 0:
+        for float_col in float_cols:
+            df = convert_to_float(df, float_col)
+    
     return df
 
 
-
-def convert_to_float(df, col_to_convert, keep_nan=True):
-    """ Converts a Pandas dataframe column that is a currency or other floating 
-    point value represented as a str/object (string) dtype into a float
-
-    Args:
-        df: pandas dataframe
-        col_to_convert: object or str - name of the column to convert to float
-                        keep_non: bool - True (default) keeps missing values as
-                        NaNs. False converts missing values to 0
-
-    Return:
-    dataframe df with an updated col_to_convert column
+def price_position_pipeline(in_dir, out_path):
     """
-    # convert missing currency value to "0"
-    if df[col_to_convert].isna().any():
-        df.loc[df[col_to_convert].isna(), col_to_convert] = "0"
-    # remove currency symbols that my be present
-    df[col_to_convert] = df[col_to_convert].str.replace('$', "")
-    # remove commas that may be present
-    df[col_to_convert] = df[col_to_convert].str.replace(',', "")
-    df[col_to_convert] = df[col_to_convert].astype(float)
-
-    if keep_nan:
-        df.loc[df[col_to_convert] == 0, col_to_convert] = np.nan
-
-    return df
-
+    
+    """
+    # get list of md tables to read and process
+    md_file_names = [file_name for file_name in os.listdir(in_dir)
+                     if os.path.isfile(os.path.join(in_dir, file_name))]
+    
+    prices_balances_dfs = []
+    
+    for md_file_name in md_file_names:
+        md_path = in_dir + '/' + md_file_name
+        print(f"PROCESSING >>> {md_path} <<<")
+        with open(md_path, 'r') as md_file:
+            md_lines = md_file.readlines()
+        # parse the row values for each line
+        row_lines = md_to_string_rows(md_lines)
+        # get EOM statement date in ISO and American formats
+        on_date_iso, on_date_mdy = get_on_date(md_file_name)
+        # create the price and balance column names we want capture
+        price_on =  'Price on ' + on_date_mdy
+        balance_on =  'Balance on ' + on_date_mdy
+        # TODO decouple hard-coded config values
+        df_price_balance = row_lines_to_df(
+            list_of_rows = row_lines,
+            keep_cols = ['Symbol', 'Name', 'Quantity', price_on, balance_on],
+            rename_cols = {price_on: "Price", balance_on: "Balance"},
+            date_col = ("Date", on_date_iso),  # parse from file name
+            float_cols = ["Quantity", "Price", "Balance"]
+        )
+        # 
+        # clean up the Name column >>> VANGUARD-specific TODO >>> generalize!
+        name_junk_regex = r" Est\. ann.*$"
+        df_price_balance['Name'] = df_price_balance['Name'].str.replace(name_junk_regex, "", regex=True)
+        prices_balances_dfs.append(df_price_balance)
+    
+    # concat the df's to one big one
+    df_prices_positions = pd.concat(prices_balances_dfs, ignore_index=True)
+    
+    # write out the result
+    try:
+        df_prices_positions.to_csv(path_or_buf=out_path,
+                                   float_format='%.4f', index=False)
+    except Exception as e:
+        print("price_position_pipeline: writing result df failed! ")
+        return None
+    
+    return df_prices_positions
+    
+    
+def update_prices_positions(md_file_name, md_dir, output_path):
+    """
+    
+    
+    """
+    md_table_path = md_dir + '/' + md_file_name
+    
+    print(f"PROCESSING >>> {md_table_path} <<<")
+    
+    # get the eom date in both ISO and American forms
+    on_date_iso, on_date_mdy = get_on_date(md_file_name)
+    
+    # create the column name containing price and balance
+    price_on =  'Price on ' + on_date_mdy
+    balance_on =  'Balance on ' + on_date_mdy
+    
+     # read file line-by-line
+    with open(md_table_path, 'r') as md_file:
+        md_lines = md_file.readlines()
+    
+    # convert and clean up row data
+    row_lines = md_to_string_rows(md_lines)
+    
+    # create df from the table lines - TODO parameterize hard-coded values
+    df_update = row_lines_to_df(
+        list_of_rows = row_lines,
+        keep_cols = ['Symbol', 'Name', 'Quantity', price_on, balance_on],
+        rename_cols = {price_on: "Price", balance_on: "Balance"},
+        date_col = ("Date", on_date_iso),  # parsed from file name
+        float_cols = ["Quantity", "Price", "Balance"]
+    )
+    
+    # clean up the Name column
+    name_junk_regex = r" Est\. ann.*$"
+    df_update['Name'] = df_update['Name'].str.replace(name_junk_regex, "", regex=True)
+    
+    # read the file to be updated
+    df_current = pd.read_csv(output_path)
+    
+    df_price_balance = pd.concat([df_current, df_update], ignore_index=True)
+    
+    df_price_balance.to_csv(path_or_buf=output_path,
+                            float_format='%.4f', index=False)
+    
+    return df_price_balance
+    
+    
 
 def fix_date_cols(df, date_col="Date", keep_first_n=10):
     """
