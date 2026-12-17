@@ -4,14 +4,16 @@ import os
 import datetime as dt
 from docling.document_converter import DocumentConverter
 
-# encapusulate Vanguard statement particulars
-vanguard_statement_config = {
+# encapusulate Vanguard transaction report particulars
+vanguard_transaction_config = {
     'top_rows_to_skip': 3,
     'last_rows_to_skip': 6,
     'first_roth_statement': '2020-10-31',
     'first_trad_statement': '2023-08-31',
+    # column names from original file that are date-related or need to be dropped
     'date_cols': ["Settlement date", "Trade date"],
-    'drop_cols': ['Account type', 'Trade date', 'Notes'],
+    'drop_cols': ['Account type', 'Trade date'],
+    # original column names that need will be renamed
     'rename_cols': {
                       'Transaction type': 'Type',
                       'Commission & fees**': 'Fees',
@@ -19,8 +21,8 @@ vanguard_statement_config = {
                    }
 }
 
-# encapusulate Vanguard transaction report particulars
-vanguard_transactions_config = {
+# encapusulate Vanguard statement report particulars
+vanguard_statement_config = {
     'keep_cols_fixed': ['Symbol', 'Name', 'Quantity'],
     'keep_cols_prefix': ['Price on', 'Balance on'] # drop Balance on <prior month>
 }
@@ -48,21 +50,24 @@ def read_txns(statement_path, statement_sheet,
               top_rows_to_skip, last_rows_to_skip,
               date_cols, drop_cols, rename_cols):
     """ Reads an investment transaction report stored in an Excel file and
-    returns it as a pandas dataframe
-    
+    returns it as a pandas dataframe. This function is intended to be called by
+    another function that is focused on reading transactions from a specific 
+    broker (e.g. Vanguard or Schwab)
     
     Args:
-        statement_path
-        statement_sheet
-        top_rows_to_skip
-        last_rows_to_skip
-        date_cols
-        drop_cols
-        rename_cols
-    
+        statement_path (str): path to the xlsx statement file to be read in
+        statement_sheet (str): sheet name in the xlsx file containing the data
+        top_rows_to_skip (int): number of rows at the beginnning of the file to
+            skip during the read
+        last_rows_to_skip (int): number of rows at the end of the file to skip
+            during the read
+        date_cols (list(str)): list of columns names that are dates
+        drop_cols (list(str)): list of columns names that need to be dropped
+        rename_cols (dict): dict with keys that are column names that need to be
+            renamed and values that are the new names for these columns
     
     Return:
-    
+        Pandas dataframe of the read in file
     
     """
     df_stmt = pd.read_excel(io=statement_path,
@@ -79,18 +84,30 @@ def read_txns(statement_path, statement_sheet,
 
 def read_vanguard_txns(
     statement_path, statement_sheet,
-    top_rows_to_skip = vanguard_statement_config['top_rows_to_skip'],
-    last_rows_to_skip = vanguard_statement_config['last_rows_to_skip'],
-    date_cols = vanguard_statement_config['date_cols'],
-    drop_cols = vanguard_statement_config['drop_cols'],
-    rename_cols = vanguard_statement_config['rename_cols']):
+    top_rows_to_skip = vanguard_transaction_config['top_rows_to_skip'],
+    last_rows_to_skip = vanguard_transaction_config['last_rows_to_skip'],
+    date_cols = vanguard_transaction_config['date_cols'],
+    drop_cols = vanguard_transaction_config['drop_cols'],
+    rename_cols = vanguard_transaction_config['rename_cols']):
     """ Read a Vanguard transactions report saved as an Excel file
     
     
-    Args: (TODO: same as read_statement)
+    Args:
+        statement_path (str): path to the xlsx statement file to be read in
+        statement_sheet (str): sheet name in the xlsx file containing the data
+        top_rows_to_skip (int): number of rows at the beginnning of the file to
+            skip during the read
+        last_rows_to_skip (int): number of rows at the end of the file to skip
+            during the read
+        date_cols (list(str)): list of columns names that are dates
+        drop_cols (list(str)): list of columns names that need to be dropped
+        rename_cols (dict): dict with keys that are column names that need to be
+            renamed and values that are the new names for these columns
     
-    Return: (TODO: same as read_statement)
-    
+    Return:
+        Pandas dataframe of the read in file with all the columns specified in
+        drop_cols removed and columns renamed as specified in rename_cols. Only
+        the columns in date_cols are guaranteed to be the proper dtype.
     
     """
     df_vang = read_txns(statement_path, statement_sheet,
@@ -98,6 +115,159 @@ def read_vanguard_txns(
                         date_cols, drop_cols, rename_cols)
     
     return df_vang
+
+
+def set_col_dtypes(df, config_dict,
+                   problem_cols={
+                                 "Price": [("$", ""),
+                                           (",", "")],
+                                 "Fees": [("Free", "0.00"),
+                                          ("$", ""),
+                                          (",", "")],
+                                 "Amount": [("$", ""),
+                                            (",", "")]
+                                }):
+    """ Converts the columns in df to the proper dtypes and cleans up problematic
+    columns (e.g. Fees in the Vanguard reports).
+    
+    Args:
+        df:
+        
+        config_dict (dict): keys are all the column names in df to keep and the
+            values are the dtypes for each column.
+        problem_cols (dict): keys are the columns with problematic values and the
+            values are list of 2-tuples where the first value is the problem value
+            and the second value is what that value should be replaced by.
+    
+    
+    """
+    keep_cols = list(config_dict.keys())
+    columns_from_df = list(df.columns)
+    problem_columns = list(problem_cols.keys())
+    for col in columns_from_df:
+        # drop columns that aren't asked for
+        if col in keep_cols:
+        
+            if config_dict[col] is None:
+                # remove k, v from the dict so we can use it for dtype convert
+                config_dict.pop(col)
+                # print(f"removed {col} column from config_dict")
+                # print(f"remaining config_dict: {config_dict}")
+                continue  # don't need to convert this column
+            
+            if col in problem_columns:
+                # fix the problem values within each column
+                for prob_vals in problem_cols[col]:
+                    if df[col].dtype == 'str':
+                        # remove currency symbols that my be present
+                        print(f"replacing {prob_vals[0]} with {prob_vals[1]} in {col} column")
+                        df[col] = df[col].str.replace(prob_vals[0], prob_vals[1])
+                    else:
+                        raise TypeError("Problem value was not a string! EXITING")
+                        return None
+                # replace the nans with zeros
+                for prob_vals in problem_cols[col]:
+                    df.loc[df[col].isna(), col] = '0.00'
+                continue
+        else:
+            # drop unneeded column
+            df.drop(columns=[col], inplace=True)
+    
+    # convert column to proper type after everything is cleaned up
+    # print(f"using this config_dict for conversion: {config_dict}")
+    df = df.astype(config_dict)
+    
+    return df
+
+
+def sort_same_date_by(df=None, date_col='Date', by_col='Type', by_order_dict=None,
+                      keep_order_col=True, by_order_asc=True):
+    """ Sorts a dataframe by date_col primary and by by_col secondarily where the
+    secondary sort key (by_col) order is specified by the by_order_dict.
+     
+    Args:
+        df (pandas dataframe): Dataframe holding all transactions for a specific
+            holding (e.g. VMFXX or VDIGX)
+        date_col (str): name of column containing the date
+        by_col (str): name of column containing the type of transaction
+        by_order_dict (dict): specifies how the by_col column should be sorted.
+            Keys are the unique values in the by_col column.
+            Values ints specifying the order in which the secondary sort should
+            be done.
+    
+    Returns:
+        df (pandas dataframe): a cleaned Dataframe as described above
+    
+    """
+    if (df is not None): # and (by_order_dict is not None):
+        df_sorted = df.copy()
+        # create custom sort order column to sort within same dates
+        df_sorted['type_order'] = df_sorted[by_col].map(by_order_dict)
+        if by_order_asc:
+            df_sorted = df_sorted.sort_values(by=[date_col, 'type_order'],
+                                              ascending=True)
+        else:
+            df_sorted = df_sorted.sort_values(by=[date_col, 'type_order'],
+                                              ascending=False)
+        if not keep_order_col:
+            df_sorted.drop(columns=['type_order'], inplace=True)
+    else:
+        raise Exception("sort_same_date_by: Missing df, or/and by_order_dict - EXITING")
+
+    return df_sorted
+
+
+def get_clean_account(df=None, config={}, unit_price_col=False, sort_same_day={}):
+    """ Performs the following cleaning steps to df which are described in the
+    notebook: Replace spaces with _ in date column names, replace `NaN`s in
+    `Symbol` column with `CASH` if value in `Name` column is *CASH*, set `Price`
+    column values to 1.00 for cash and money market mutual funds such as VMFXX,
+    and replace `NaN`s in `Note` column with empty strings
+    
+    Args:
+        df (pandas dataframe): Dataframe holding all transactions the entire
+            account (e.g. Roth or Traditional IRA)
+        config (dict): dictionary specifying key features needed to properly clean
+            df. Expected keys: 'symbol_col', 'symbol_filter', 'fund_name_col',
+                               'quantity_col', 'price_col', 'fees_col',
+                               'amount_col', and 'notes_col'
+        unit_price_col (bool): If True, sets all the values in the price_col to
+            1.00 and the values in the quantity_col to the value of the Amount
+            column which is useful for money market and cash accounts
+        sort_same_day (dict):
+    
+    Returns:
+        df (pandas dataframe): a cleaned Dataframe as described above
+    
+    
+    """
+    # filter for specified account
+    df_acc = df.loc[df[config['symbol_col']] == config['symbol_filter'], :].copy()
+    # if share price is always $1 like money market or cash, fill in mising values
+    # and set the amount = quantity
+    if unit_price_col:
+        # convert_to_float(df, col_to_convert, keep_nan=True):
+        df_acc = convert_to_float(df_acc, config['price_col'][0])
+        # df_acc[config['price_col'][0]].astype(config['price_col'][1])
+        df_acc.loc[df_acc[config['symbol_col']] == config['symbol_filter'],
+            [config['price_col']]] = 1.00
+        # for accounts with unit price: amount = quantity
+        df_acc = convert_to_float(df_acc, config['quantity_col'][0])
+        # print(f"Quantity column is dtype {df_acc[config['quantity_col'][0]]}")
+        # df_acc = convert_to_float(df_acc, config['amount_col'][0])
+        # print(f"Amount column is dtype {df_acc[config['amount_col'][0]]}")
+        df_acc.loc[df_acc[config['symbol_col']] == config['symbol_filter'],
+            [config['quantity_col'][0]]] = df_acc[config['amount_col'][0]]
+    
+    if len(sort_same_day) > 0:
+        df_acc = sort_same_date_by(df=df_acc,
+                                   date_col=sort_same_day['date_col'],
+                                   by_col=sort_same_day['by_col'],
+                                   by_order_dict=sort_same_day['order_dict'],
+                                   keep_order_col=sort_same_day['keep_order_col'],
+                                   by_order_asc=sort_same_day['by_order_asc'])
+    
+    return df_acc
 
 
 def parse_pdf_statement(statement_path, output_path):
@@ -184,13 +354,13 @@ def convert_to_float(df, col_to_convert, keep_nan=True):
     dataframe df with an updated col_to_convert column
     """
     # convert missing currency value to "0"
-    if df[col_to_convert].isna().any():
+    if df[col_to_convert].isna().any() and df[col_to_convert].dtype == 'str':
         df.loc[df[col_to_convert].isna(), col_to_convert] = "0"
-    # remove currency symbols that my be present
-    df[col_to_convert] = df[col_to_convert].str.replace('$', "")
-    # remove commas that may be present
-    df[col_to_convert] = df[col_to_convert].str.replace(',', "")
-    df[col_to_convert] = df[col_to_convert].astype(float)
+        # remove currency symbols that my be present
+        df[col_to_convert] = df[col_to_convert].str.replace('$', "")
+        # remove commas that may be present
+        df[col_to_convert] = df[col_to_convert].str.replace(',', "")
+        df[col_to_convert] = df[col_to_convert].astype(float)
 
     if keep_nan:
         df.loc[df[col_to_convert] == 0, col_to_convert] = np.nan
@@ -363,8 +533,7 @@ def update_prices_positions(md_file_name, md_dir, output_path):
                             float_format='%.4f', index=False)
     
     return df_price_balance
-    
-    
+
 
 def fix_date_cols(df, date_col="Date", keep_first_n=10):
     """
@@ -378,90 +547,6 @@ def fix_date_cols(df, date_col="Date", keep_first_n=10):
     df[date_col] = pd.to_datetime(df[date_col])
     
     return df
-
-
-def sort_same_date_by(df=None, date_col='Date', by_col='Type', by_order_dict=None,
-                      keep_order_col=True, by_order_asc=True):
-    """ Sorts a dataframe by date_col primary and by by_col secondarily where the
-    secondary sort key (by_col) order is specified by the by_order_dict.
-     
-    Args:
-        df (pandas dataframe): Dataframe holding all transactions for a specific
-            holding (e.g. VMFXX or VDIGX)
-        date_col (str): name of column containing the date
-        by_col (str): name of column containing the type of transaction
-        by_order_dict (dict): specifies how the by_col column should be sorted.
-            Keys are the unique values in the by_col column.
-            Values ints specifying the order in which the secondary sort should
-            be done.
-    
-    Returns:
-        df (pandas dataframe): a cleaned Dataframe as described above
-    
-    """
-    if (df is not None): # and (by_order_dict is not None):
-        df_sorted = df.copy()
-        # create custom sort order column to sort within same dates
-        df_sorted['type_order'] = df_sorted[by_col].map(by_order_dict)
-        if by_order_asc:
-            df_sorted = df_sorted.sort_values(by=[date_col, 'type_order'],
-                                              ascending=True)
-        else:
-            df_sorted = df_sorted.sort_values(by=[date_col, 'type_order'],
-                                              ascending=False)
-        if not keep_order_col:
-            df_sorted.drop(columns=['type_order'], inplace=True)
-    else:
-        raise Exception("sort_same_date_by: Missing df, or/and by_order_dict - EXITING")
-
-    return df_sorted
-
-
-def get_clean_account(df=None, config={}, unit_price_col=False, sort_same_day={}):
-    """ Performs the following cleaning steps to df which are described in the
-    notebook: Zero out the empty values in the `Fees` column, replace spaces with
-    _ in date column names, replace `NaN`s in `Symbol` column with `CASH` if value
-    in `Name` columns is *CASH*, set `Price` column values to 1.00 for cash and
-    money market mutual funds such as VMFXX, and replace `NaN`s in `Note` column
-    with empty strings
-    
-    Args:
-        df (pandas dataframe): Dataframe holding all transactions the entire
-            account (e.g. Roth or Traditional IRA)
-        config (dict): dictionary specifying key features needed to properly clean
-            df. Expected keys: 'symbol_col', 'symbol_filter', 'fund_name_col',
-                               'quantity_col', 'price_col', 'fees_col',
-                               'amount_col', and 'notes_col'
-        unit_price_col (bool): If True, sets all the values in the price_col to
-            1.00 and the values in the quantity_col to the value of the Amount
-            column which is useful for money market and cash accounts
-        sort_same_day (dict):
-    
-    Returns:
-        df (pandas dataframe): a cleaned Dataframe as described above
-    
-    
-    """
-    # filter for specified account
-    df_acc = df.loc[df[config['symbol_col']] == config['symbol_filter'], :].copy()
-    # if share price is always $1 like money market or cash, fill in mising values
-    # and set the amount = quantity
-    if unit_price_col:
-        df_acc.loc[df_acc[config['symbol_col']] == config['symbol_filter'],
-            [config['price_col']]] = 1.00
-        # for accounts with unit price: amount = quantity
-        df_acc.loc[df_acc[config['symbol_col']] == config['symbol_filter'],
-            [config['quantity_col']]] = df_acc[config['amount_col']]
-    
-    if len(sort_same_day) > 0:
-        df_acc = sort_same_date_by(df=df_acc,
-                                   date_col=sort_same_day['date_col'],
-                                   by_col=sort_same_day['by_col'],
-                                   by_order_dict=sort_same_day['order_dict'],
-                                   keep_order_col=sort_same_day['keep_order_col'],
-                                   by_order_asc=sort_same_day['by_order_asc'])
-    
-    return df_acc
 
 
 def add_basis_change(df=None,
